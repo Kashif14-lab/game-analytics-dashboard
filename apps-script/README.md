@@ -15,9 +15,15 @@ steps below take about five minutes.
    scratch file. You will want it if a column mapping needs comparing.
 3. Replace the contents of `Code.gs` with this file. Save.
 4. Check the top of the file:
+   - **`CONFIG.SPREADSHEET_ID`** — the id from the workbook URL
+     (`docs.google.com/spreadsheets/d/<THIS PART>/edit`). Required whenever the
+     script is **standalone**; only a script opened from the sheet's own
+     *Extensions → Apps Script* can leave it blank. Getting this wrong gives
+     `TypeError: Cannot read properties of null (reading 'getSheets')`.
    - `CONFIG.API_KEY` must equal `SHEET_API_KEY` in `index.html`
      (currently `X9aPq7LmT4zWv2Rb`).
-   - `GAMES` — one entry per game. `spreadsheetId: ''` means the bound workbook.
+   - `GAMES` — one entry per game. `spreadsheetId: ''` falls back to
+     `CONFIG.SPREADSHEET_ID`; set it per game only if a game lives in its own file.
 5. Run **`diagnose`** from the editor (pick it in the function dropdown → Run).
    Grant the permissions it asks for, then open **Execution log**. It prints
    every tab in the workbook and, for each dataset, which tab it resolved to and

@@ -101,12 +101,15 @@ function makeSheet(name, data){
 const BOOK = {};
 Object.keys(SHEETS).forEach(n => { BOOK[n] = makeSheet(n, SHEETS[n].map(r=>r.slice())); });
 
+const WORKBOOK = {
+  getSheetByName: n => BOOK[n] || null,
+  getSheets: () => Object.keys(BOOK).map(n => BOOK[n]),
+};
 global.SpreadsheetApp = {
-  getActiveSpreadsheet: () => ({
-    getSheetByName: n => BOOK[n] || null,
-    getSheets: () => Object.keys(BOOK).map(n => BOOK[n]),
-  }),
-  openById(){ return this.getActiveSpreadsheet(); },
+  // Kept independent of each other so a test can null out the bound
+  // spreadsheet (standalone project) while openById still works.
+  getActiveSpreadsheet: () => WORKBOOK,
+  openById: () => WORKBOOK,
 };
 let uuidN = 0;
 global.Utilities = {
@@ -295,6 +298,33 @@ console.log('\n=== 18. platform normaliser covers the workbook variants ===');
  ['com.playspare.supermarket.store.simulator','android'],['com.playspare.store','ios'],['6511238101','ios'],
  ['android','android'],['IOS','ios'],['',null],['Nintendo',null]
 ].forEach(([input, want]) => eq('normPlatform('+JSON.stringify(input)+')', normPlatform(input), want));
+
+console.log('\n=== 19. standalone project (no bound spreadsheet) ===');
+// A standalone Apps Script project returns null from getActiveSpreadsheet().
+// Before the fix this surfaced as "Cannot read properties of null (reading
+// 'getSheets')" from deep inside diagnose(), which said nothing about the cause.
+const realActive = SpreadsheetApp.getActiveSpreadsheet;
+SpreadsheetApp.getActiveSpreadsheet = () => null;
+
+const savedId = CONFIG.SPREADSHEET_ID;
+CONFIG.SPREADSHEET_ID = '';
+let err = null;
+try { book(''); } catch(e){ err = e.message; }
+eq('unbound + no id -> names the real cause', /not bound to one/.test(err||''), true);
+eq('error tells you which setting to change', /CONFIG\.SPREADSHEET_ID/.test(err||''), true);
+
+CONFIG.SPREADSHEET_ID = '1AjoANYJak2GawVaiooSGFlaE9nqw-oqm-IMJWfqztZE';
+eq('unbound + id -> opens by id', !!book(''), true);
+eq('diagnose runs unbound', (function(){ try { diagnose(); return true; } catch(e){ return e.message; } })(), true);
+eq('data call works unbound', call({game:'smkt', token:(call({action:'login', email:'admin@x.co', pwd:sha('adminpw')}).token), refresh:'1'}).daily.length > 0, true);
+
+SpreadsheetApp.openById = () => { throw new Error('No item with the given ID could be found'); };
+err = null;
+try { book(''); } catch(e){ err = e.message; }
+eq('bad id -> actionable message', /Cannot open spreadsheet/.test(err||''), true);
+
+SpreadsheetApp.getActiveSpreadsheet = realActive;
+CONFIG.SPREADSHEET_ID = savedId;
 
 console.log(fail ? '\n'+fail+' CHECK(S) FAILED' : '\nALL '+'PASSED');
 process.exit(fail?1:0);

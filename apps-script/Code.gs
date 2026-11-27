@@ -36,6 +36,22 @@
 // ═════════════════════════════════════════════════════════════════════════════
 
 var CONFIG = {
+  // ─────────────────────────────────────────────────────────────────────────
+  // THE WORKBOOK THIS SCRIPT READS
+  //
+  // Leave '' ONLY if this script is bound to the spreadsheet (i.e. you opened
+  // it via the sheet's Extensions > Apps Script). A standalone project has no
+  // active spreadsheet and must be given the id explicitly, or every call fails
+  // with "Cannot read properties of null".
+  //
+  // The id is the long string in the workbook URL:
+  //   docs.google.com/spreadsheets/d/<THIS PART>/edit
+  //
+  // Pre-filled with the workbook shared with me — VERIFY it is the one you want
+  // before deploying, and replace it if the dashboard reads a different file.
+  // ─────────────────────────────────────────────────────────────────────────
+  SPREADSHEET_ID: '1AjoANYJak2GawVaiooSGFlaE9nqw-oqm-IMJWfqztZE',
+
   // Must match SHEET_API_KEY in index.html. This is a cheap filter against random
   // traffic only — it is visible in the page source. The login token is the real
   // credential, which is why REQUIRE_TOKEN_FOR_DATA defaults to true.
@@ -55,8 +71,8 @@ var CONFIG = {
 
 /**
  * Games served by this deployment.
- * spreadsheetId '' means "the spreadsheet this script is bound to".
- * Point a game at another file by putting its id here.
+ * spreadsheetId '' falls back to CONFIG.SPREADSHEET_ID, then to the bound
+ * spreadsheet. Give a game its own id only when it lives in a different file.
  */
 var GAMES = [
   { id: 'smkt', name: 'My Supermarket Simulator 3D', spreadsheetId: '' }
@@ -717,10 +733,30 @@ function splitProgression(rows) {
 // SHEET READING
 // ═════════════════════════════════════════════════════════════════════════════
 
+/**
+ * Resolves the workbook to read: an explicit id, else CONFIG.SPREADSHEET_ID,
+ * else the bound spreadsheet. Standalone projects have no bound spreadsheet,
+ * so this fails loudly rather than returning null and surfacing later as an
+ * unhelpful "Cannot read properties of null" somewhere further down.
+ */
 function book(spreadsheetId) {
-  return spreadsheetId
-    ? SpreadsheetApp.openById(spreadsheetId)
-    : SpreadsheetApp.getActiveSpreadsheet();
+  var id = String(spreadsheetId || CONFIG.SPREADSHEET_ID || '').trim();
+  if (id) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (e) {
+      throw new Error('Cannot open spreadsheet "' + id + '". Check CONFIG.SPREADSHEET_ID ' +
+        'is the id from the workbook URL and that this account can open it. (' +
+        (e && e.message ? e.message : e) + ')');
+    }
+  }
+  var active = SpreadsheetApp.getActiveSpreadsheet();
+  if (!active) {
+    throw new Error('No spreadsheet available: this script is not bound to one. ' +
+      'Set CONFIG.SPREADSHEET_ID at the top of Code.gs to the id in the workbook URL ' +
+      '(docs.google.com/spreadsheets/d/<ID>/edit).');
+  }
+  return active;
 }
 
 /**
