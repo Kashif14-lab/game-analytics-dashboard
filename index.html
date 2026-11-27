@@ -112,6 +112,21 @@ body::before{
 .theme-btn{display:flex;align-items:center;gap:9px;width:100%;padding:9px 12px;border-radius:var(--r);background:var(--surface);border:1px solid var(--border);color:var(--text2);font-family:var(--sans);font-size:12px;font-weight:500;cursor:pointer;transition:all .15s}
 .theme-btn:hover{background:var(--surface2);color:var(--text);border-color:var(--border2)}
 
+/* Report-access picker (User Management) */
+.sec-picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 12px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--r)}
+.sec-chk{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text2);cursor:pointer;user-select:none}
+.sec-chk:hover{color:var(--text)}
+.sec-chk input{accent-color:var(--cyan);cursor:pointer}
+.sec-chk input:disabled{cursor:not-allowed;opacity:.4}
+.sec-chk.all{grid-column:1/-1;font-weight:700;color:var(--cyan);padding-bottom:6px;margin-bottom:2px;border-bottom:1px solid var(--border)}
+.rep-chip{font-family:var(--mono);font-size:10px;padding:3px 8px;border-radius:10px;background:var(--cyanBg);color:var(--cyan);cursor:pointer;font-weight:600;white-space:nowrap}
+.rep-chip:hover{background:var(--surface2);color:var(--text)}
+.rep-chip.all{background:var(--limeBg);color:var(--lime)}
+.rep-chip.none{background:var(--coralBg);color:var(--coral)}
+.sec-editor{padding:10px 4px 14px;border-bottom:1px solid var(--border)}
+/* A user with a single report has nothing to navigate — hide the group captions */
+.sidebar.single-report .sb-section{display:none}
+
 /* ── Main ── */
 .main{flex:1;display:flex;flex-direction:column;min-width:0}
 .topbar{position:sticky;top:0;z-index:20;background:rgba(7,11,20,0.85);border-bottom:1px solid var(--border);padding:0 26px;height:56px;display:flex;align-items:center;gap:14px;backdrop-filter:blur(12px)}
@@ -870,6 +885,10 @@ textarea.form-ctrl{resize:vertical;min-height:78px}
             <label class="form-lbl">Games access</label>
             <input class="form-ctrl" id="nuGames" placeholder="* for all, or: mcds,gt2" value="*"/>
           </div>
+          <div class="form-group" style="margin-bottom:14px">
+            <label class="form-lbl">Reports access</label>
+            <div class="sec-picker" id="nuSections"></div>
+          </div>
           <div style="display:flex;align-items:center;gap:12px">
             <button class="btn-primary" onclick="addUser()">Add user</button>
             <span id="addUserMsg" style="font-family:var(--mono);font-size:11px;color:var(--lime);display:none"></span>
@@ -1003,6 +1022,37 @@ const DEFAULT_ENABLED_SECTIONS = [
 // Users section is always available but only shown to admins (filtered in getEnabledSections)
 const ADMIN_ONLY_SECTIONS = ['users'];
 
+// ═════════════════════════════════════════
+// PER-USER REPORT ACCESS
+// ═════════════════════════════════════════
+// A user's allowed reports come from the Users sheet `Sections` column, returned by
+// Apps Script as `user.sections`. Accepted values:
+//   '*' or empty  → all reports the game's Config tab enables (default)
+//   'retention,ftue' (CSV) or ['retention','ftue'] (array) → only those reports
+// Admins always get everything. When the backend hasn't been updated yet the field is
+// absent, which falls back to '*' so existing users keep working unchanged.
+function userSectionAccess(){
+  if(!CU) return [];
+  if(CU.role === 'admin') return '*';
+  const raw = CU.sections;
+  if(raw == null || raw === '' || raw === '*') return '*';
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  const clean = list.map(function(x){ return String(x).trim().toLowerCase(); }).filter(Boolean);
+  if(clean.indexOf('*') !== -1) return '*';
+  return clean.length ? clean : '*';
+}
+
+// Can the signed-in user open this section at all? (ignores the game's Config tab)
+function canOpenSection(id){
+  if(!CU) return false;
+  if(ADMIN_ONLY_SECTIONS.indexOf(id) !== -1) return CU.role === 'admin';
+  const acc = userSectionAccess();
+  return acc === '*' ? true : acc.indexOf(id) !== -1;
+}
+
+// True when the user is restricted to a subset of reports
+function hasLimitedAccess(){ return userSectionAccess() !== '*'; }
+
 function getEnabledSections(){
   const d = curData();
   let list;
@@ -1038,6 +1088,11 @@ function getEnabledSections(){
     }).filter(function(s){ return s.render; });
   }
 
+  // ── Per-user report access ──
+  // A limited user only sees the reports assigned to them. This runs after the game's
+  // Config tab filter, so the visible set is always the intersection of the two.
+  list = list.filter(function(s){ return canOpenSection(s.id); });
+
   // Always add admin-only sections for admin users
   if(CU && CU.role === 'admin'){
     ADMIN_ONLY_SECTIONS.forEach(function(id){
@@ -1062,6 +1117,13 @@ function getEnabledSections(){
 
 function isEnabled(id){
   return getEnabledSections().some(function(s){ return s.id === id; });
+}
+
+// First report the user may actually open. Used instead of a hardcoded 'overview'
+// fallback, which left users without overview access staring at a blank pane.
+function firstAllowedTab(){
+  const list = getEnabledSections();
+  return list.length ? list[0].id : null;
 }
 
 function buildNav(){
@@ -1537,6 +1599,15 @@ async function init(){
   // Fetch allowed games from Apps Script (filtered by user access)
   await fetchGameList();
 
+  // No game assigned to this user (or the games list failed) — stop here with a clear
+  // message instead of crashing in updateGameBranding() on an undefined game.
+  if(!games.length){
+    showLoadingOverlay(false);
+    setSyncState('error', 'no game access');
+    showNoAccess('no-games');
+    return;
+  }
+
   // Setup shell UI with real games
   const sel = g('gameSelect');
   sel.innerHTML = games.map(function(x){ return '<option value="'+x.id+'">'+x.name+'</option>'; }).join('');
@@ -1555,10 +1626,56 @@ async function init(){
 
   feedback = (DATA[currentGame] && DATA[currentGame].feedback || []).slice();
   buildNav();
-  if(!isEnabled(currentTab)) currentTab = 'overview';
+
+  // No report is both enabled for this game and assigned to this user
+  if(!getEnabledSections().length){
+    showLoadingOverlay(false);
+    showNoAccess('no-reports');
+    return;
+  }
+
+  if(!isEnabled(currentTab)) currentTab = firstAllowedTab();
+  applyAccessUi();
   renderAll();
   goTab(currentTab);
   showLoadingOverlay(false);
+}
+
+// ─── Access-limited UI state ───
+// Hides chrome that a restricted user can't act on, and tells them plainly when they
+// have been given no reports at all, instead of leaving an empty shell on screen.
+function applyAccessUi(){
+  // A single-report user has nothing to navigate — collapse the sidebar nav groups
+  const sb = document.querySelector('.sidebar');
+  if(sb) sb.classList.toggle('single-report', getEnabledSections().length <= 1);
+}
+
+function showNoAccess(reason){
+  const main = document.querySelector('.main');
+  if(!main) return;
+  document.querySelectorAll('.tab-pane').forEach(function(p){ p.classList.remove('on'); });
+  let el = g('noAccessPane');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'noAccessPane';
+    el.style.cssText = 'flex:1;display:flex;align-items:center;justify-content:center;padding:40px';
+    main.appendChild(el);
+  }
+  const msg = reason === 'no-games'
+    ? 'Your account has no game assigned. Ask an admin to grant access under User Management.'
+    : 'Your account has no reports assigned. Ask an admin to grant access under User Management.';
+  el.innerHTML = '<div style="max-width:420px;text-align:center">'
+    + '<div style="font-size:28px;margin-bottom:12px">\u{1F512}</div>'
+    + '<div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:8px">No access</div>'
+    + '<div style="font-size:12.5px;color:var(--text2);line-height:1.6">' + msg + '</div>'
+    + '<div style="margin-top:18px"><button class="btn-primary" onclick="doLogout()">Sign out</button></div>'
+    + '</div>';
+  el.style.display = 'flex';
+}
+
+function hideNoAccess(){
+  const el = g('noAccessPane');
+  if(el) el.style.display = 'none';
 }
 
 async function fetchGameList(){
@@ -1614,6 +1731,11 @@ function applyPresetToInputs(days){
 
 function updateGameBranding(){
   const game = games.find(x=>x.id===currentGame) || games[0];
+  if(!game){
+    g('sbGameName').textContent = 'No game access';
+    g('sbMark').textContent = '—';
+    return;
+  }
   g('sbGameName').textContent = game.name;
   g('sbMark').textContent = gameBadge(game.name);
 }
@@ -3092,6 +3214,7 @@ function renderUsers(){
     return;
   }
   g('addUserCard').style.display = '';
+  renderSectionPicker('nuSections', '*');
   loadUsers();
 }
 
@@ -3110,15 +3233,82 @@ async function loadUsers(){
   }
 }
 
+// ═════════════════════════════════════════
+// REPORT-ACCESS PICKER
+// ═════════════════════════════════════════
+// Section ids an admin can assign — every registered, renderable section except the
+// admin-only ones. Driven by SECTION_META, so adding a new report to the registry
+// makes it assignable automatically. Nothing here is hardcoded per game.
+function sectionPickerIds(){
+  return Object.keys(SECTION_META)
+    .filter(function(id){ return ADMIN_ONLY_SECTIONS.indexOf(id) === -1 && SECTION_RENDERS[id]; })
+    .sort(function(a,b){ return (SECTION_META[a].order||999) - (SECTION_META[b].order||999); });
+}
+
+function renderSectionPicker(containerId, value){
+  const el = g(containerId);
+  if(!el) return;
+  const isAll = (value == null || value === '' || value === '*');
+  const sel = isAll ? [] : (Array.isArray(value) ? value : String(value).split(','))
+    .map(function(x){ return String(x).trim().toLowerCase(); });
+  el.innerHTML =
+    '<label class="sec-chk all"><input type="checkbox" data-all="1" ' + (isAll?'checked':'') +
+      ' onchange="onSectionAllToggle(this)"/> All reports</label>' +
+    sectionPickerIds().map(function(id){
+      const meta = SECTION_META[id] || {};
+      return '<label class="sec-chk"><input type="checkbox" value="'+id+'" ' +
+        (sel.indexOf(id) !== -1 ? 'checked ' : '') + (isAll ? 'disabled ' : '') +
+        '/> ' + (meta.label || id) + '</label>';
+    }).join('');
+}
+
+function onSectionAllToggle(cb){
+  const box = cb.closest('.sec-picker');
+  if(!box) return;
+  box.querySelectorAll('input[type=checkbox]:not([data-all])').forEach(function(x){
+    x.disabled = cb.checked;
+    if(cb.checked) x.checked = false;
+  });
+}
+
+// Returns '*' for all reports, a CSV of ids, or null when the admin picked nothing
+function readSectionPicker(containerId){
+  const el = g(containerId);
+  if(!el) return '*';
+  const allCb = el.querySelector('input[data-all]');
+  if(allCb && allCb.checked) return '*';
+  const vals = Array.prototype.slice.call(el.querySelectorAll('input[type=checkbox]:not([data-all])'))
+    .filter(function(x){ return x.checked; })
+    .map(function(x){ return x.value; });
+  return vals.length ? vals.join(',') : null;
+}
+
+// Short label for a user's access value
+function sectionsSummary(value){
+  if(value == null || value === '' || value === '*') return { text:'All', cls:'all' };
+  const list = (Array.isArray(value) ? value : String(value).split(','))
+    .map(function(x){ return String(x).trim(); }).filter(Boolean);
+  if(!list.length) return { text:'None', cls:'none' };
+  if(list.length === 1){
+    const meta = SECTION_META[list[0].toLowerCase()] || {};
+    return { text:(meta.label || list[0]), cls:'' };
+  }
+  return { text:list.length + ' reports', cls:'' };
+}
+
+let usersCache = [];
+
 function renderUsersList(users){
   if(!users.length){ g('usersList').innerHTML = '<div class="notice">No users found.</div>'; return; }
+  usersCache = users.slice();
   const roleColor = {admin:'var(--magenta)', manager:'var(--cyan)', viewer:'var(--text3)'};
+  const COLS = 'grid-template-columns:1fr 104px 66px 104px 78px 66px';
   g('usersList').innerHTML = `
-    <div style="display:grid;grid-template-columns:1fr 110px 80px 90px 80px;gap:10px;padding:0 4px 10px;font-family:var(--mono);font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.6px;border-bottom:1px solid var(--border);margin-bottom:8px">
-      <span>Email / Name</span><span>Role</span><span>Games</span><span>Status</span><span></span>
+    <div style="display:grid;${COLS};gap:10px;padding:0 4px 10px;font-family:var(--mono);font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.6px;border-bottom:1px solid var(--border);margin-bottom:8px">
+      <span>Email / Name</span><span>Role</span><span>Games</span><span>Reports</span><span>Status</span><span></span>
     </div>
-    ${users.map(u => `
-    <div style="display:grid;grid-template-columns:1fr 110px 80px 90px 80px;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border)">
+    ${users.map((u, i) => `
+    <div style="display:grid;${COLS};gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border)">
       <div>
         <div style="font-size:12px;font-weight:600;color:var(--text)">${u.name || '—'}</div>
         <div style="font-family:var(--mono);font-size:10px;color:var(--text3)">${u.email}</div>
@@ -3132,6 +3322,11 @@ function renderUsersList(users){
       </div>
       <div style="font-family:var(--mono);font-size:10px;color:var(--text2)">${u.games||'*'}</div>
       <div>
+        ${u.role === 'admin'
+          ? '<span class="rep-chip all" title="Admins always see every report">All</span>'
+          : `<span class="rep-chip ${sectionsSummary(u.sections).cls}" onclick="toggleSectionsEditor(${i})" title="Click to change which reports this user can open">${sectionsSummary(u.sections).text} \u270E</span>`}
+      </div>
+      <div>
         <span style="font-family:var(--mono);font-size:9px;padding:3px 8px;border-radius:10px;background:${u.active?'var(--limeBg)':'var(--coralBg)'};color:${u.active?'var(--lime)':'var(--coral)'}">
           ${u.active ? 'Active' : 'Disabled'}
         </span>
@@ -3139,8 +3334,59 @@ function renderUsersList(users){
       <div style="text-align:right">
         ${u.email !== CU.email ? `<button onclick="removeUser('${u.email}')" style="font-family:var(--mono);font-size:10px;color:var(--coral);background:none;border:none;cursor:pointer;font-weight:600">Remove</button>` : '<span style="font-family:var(--mono);font-size:10px;color:var(--text3)">You</span>'}
       </div>
+    </div>
+    <div class="sec-editor" id="secEd${i}" style="display:none">
+      <div style="font-family:var(--mono);font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.6px;margin-bottom:8px">Reports for ${u.email}</div>
+      <div class="sec-picker" id="secPick${i}"></div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:10px">
+        <button class="btn-primary" style="padding:6px 14px;font-size:11px" onclick="saveSections(${i})">Save</button>
+        <button onclick="toggleSectionsEditor(${i})" style="font-family:var(--mono);font-size:11px;color:var(--text2);background:none;border:none;cursor:pointer">Cancel</button>
+        <span id="secMsg${i}" style="font-family:var(--mono);font-size:11px;color:var(--lime);display:none"></span>
+      </div>
     </div>`).join('')}
   `;
+}
+
+function toggleSectionsEditor(i){
+  const ed = g('secEd'+i);
+  if(!ed) return;
+  const open = ed.style.display !== 'none';
+  if(open){ ed.style.display = 'none'; return; }
+  renderSectionPicker('secPick'+i, usersCache[i] && usersCache[i].sections);
+  ed.style.display = '';
+}
+
+async function saveSections(i){
+  const u = usersCache[i];
+  if(!u) return;
+  const value = readSectionPicker('secPick'+i);
+  if(value === null){
+    alert('Select at least one report, or tick "All reports".');
+    return;
+  }
+  const msgEl = g('secMsg'+i);
+  const token = getToken();
+  const url = SHEET_API_URL
+    + '?action=updateSections&key='+encodeURIComponent(SHEET_API_KEY)
+    + '&token='+encodeURIComponent(token)
+    + '&email='+encodeURIComponent(u.email)
+    + '&sections='+encodeURIComponent(value)
+    + '&_cb='+Date.now();
+  try {
+    const res = await fetch(url, {redirect:'follow'});
+    const data = await res.json();
+    if(data.error){ alert('Error: '+data.error); return; }
+    if(msgEl){ msgEl.textContent = '\u2713 Saved'; msgEl.style.display = 'inline'; }
+    u.sections = value;
+    // If the admin changed their own access, re-apply it live
+    if(CU && u.email === CU.email){
+      CU.sections = value;
+      const sess = getSession();
+      if(sess){ sess.sections = value; sessionStorage.setItem('gd_session', JSON.stringify(sess)); }
+      buildNav();
+    }
+    setTimeout(function(){ loadUsers(); }, 600);
+  } catch(e){ alert('Error: '+e.message); }
 }
 
 async function addUser(){
@@ -3149,9 +3395,11 @@ async function addUser(){
   const pwd    = g('nuPwd').value;
   const role   = g('nuRole').value;
   const games  = g('nuGames').value.trim() || '*';
+  const sections = readSectionPicker('nuSections');
   const msgEl  = g('addUserMsg');
 
   if(!email || !pwd){ alert('Email and password required.'); return; }
+  if(sections === null){ alert('Select at least one report, or tick "All reports".'); return; }
 
   // Hash password before sending (same as login)
   const hashed = await hashPwd(pwd);
@@ -3164,6 +3412,7 @@ async function addUser(){
     + '&pwd='+encodeURIComponent(hashed)
     + '&role='+encodeURIComponent(role)
     + '&games='+encodeURIComponent(games)
+    + '&sections='+encodeURIComponent(sections)
     + '&_cb='+Date.now();
 
   try {
@@ -3173,6 +3422,7 @@ async function addUser(){
     msgEl.textContent = '✓ User added!'; msgEl.style.display='inline';
     setTimeout(()=>{ msgEl.style.display='none'; }, 3000);
     g('nuEmail').value=''; g('nuName').value=''; g('nuPwd').value='';
+    renderSectionPicker('nuSections', '*');
     loadUsers();
   } catch(e){ alert('Error: '+e.message); }
 }
@@ -3270,8 +3520,14 @@ function makeChart(id, type, data, extra={}){
 // TAB SWITCH
 // ═════════════════════════════════════════
 function goTab(id, el){
-  // If requested section isn't enabled for the current game, fall back to overview
-  if(!isEnabled(id)) id = 'overview';
+  // If the requested section isn't available — disabled for this game, or not assigned
+  // to this user — fall back to the first report they can actually open, not 'overview'.
+  if(!isEnabled(id)){
+    const fb = firstAllowedTab();
+    if(!fb){ showNoAccess('no-reports'); return; }
+    id = fb;
+  }
+  hideNoAccess();
   currentTab = id;
 
   document.querySelectorAll('.tab-pane').forEach(p=>p.classList.remove('on'));
@@ -3332,10 +3588,14 @@ async function onGameChange(val){
 
   feedback = (DATA[currentGame].feedback || []).slice();
   buildNav();
+  applyAccessUi();
+  // This game may enable a different set of reports than the last one
+  if(!getEnabledSections().length){ showNoAccess('no-reports'); return; }
   if(!isEnabled(currentTab)){
-    goTab('overview');
+    goTab(firstAllowedTab());
     return;
   }
+  hideNoAccess();
   renderAll();
 }
 
@@ -3356,8 +3616,9 @@ async function refreshData(){
   }
 
   buildNav();
+  applyAccessUi();
   renderAll();
-  if(!isEnabled(currentTab)) goTab('overview');
+  if(!isEnabled(currentTab)) goTab(firstAllowedTab());
   btn.classList.remove('spinning');
 }
 
@@ -3389,7 +3650,7 @@ function onDateInput(){
 const SESSION_HOURS = 8;
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
-let CU = null; // current user {email, name, role}
+let CU = null; // current user {email, name, role, sections}
 
 async function hashPwd(pwd){
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pwd));
@@ -3397,7 +3658,7 @@ async function hashPwd(pwd){
 }
 
 function createSession(user, token){
-  const session = { email:user.email, name:user.name, role:user.role, token:token, expires:Date.now()+SESSION_HOURS*3600*1000 };
+  const session = { email:user.email, name:user.name, role:user.role, sections:(user.sections != null ? user.sections : '*'), token:token, expires:Date.now()+SESSION_HOURS*3600*1000 };
   sessionStorage.setItem('gd_session', JSON.stringify(session));
   return session;
 }
@@ -3453,7 +3714,7 @@ async function doLogin(){
 
     clearAttempts(emailRaw);
     createSession(resp.user, resp.token);
-    CU = { email:resp.user.email, name:resp.user.name, role:resp.user.role };
+    CU = { email:resp.user.email, name:resp.user.name, role:resp.user.role, sections:(resp.user.sections != null ? resp.user.sections : '*') };
     loginSuccess();
   } catch(e){
     errEl.textContent = 'Connection failed: '+e.message;
@@ -3473,7 +3734,7 @@ function loginSuccess(){
 function checkSession(){
   const s = getSession();
   if(!s) return false;
-  CU = { email:s.email, name:s.name, role:s.role };
+  CU = { email:s.email, name:s.name, role:s.role, sections:(s.sections != null ? s.sections : '*') };
   loginSuccess();
   return true;
 }
