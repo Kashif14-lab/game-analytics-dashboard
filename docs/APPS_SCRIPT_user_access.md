@@ -1,5 +1,10 @@
 # Per-user report access — Apps Script changes
 
+> **A complete backend is now available at [`apps-script/Code.gs`](../apps-script/Code.gs),
+> with install steps in [`apps-script/README.md`](../apps-script/README.md).**
+> Use that if you are replacing the script wholesale. This document remains the
+> reference for patching an existing `Code.gs` change by change.
+
 The dashboard now reads a per-user `sections` value to decide which reports a user may
 open. This document lists the matching backend changes.
 
